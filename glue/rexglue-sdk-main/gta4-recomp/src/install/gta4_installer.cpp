@@ -507,7 +507,7 @@ bool CopyFileEntry(rex::filesystem::Entry* entry, const std::filesystem::path& d
       return false;
     }
     if (!output.Write(buffer.data(), bytes_read)) {
-      error = "Failed while writing " + destination.string() + ".";
+      error = "Failed while writing " + destination.string() + (output.FailureReason().empty() ? "." : " (" + output.FailureReason() + ").");
       return false;
     }
     offset += bytes_read;
@@ -635,14 +635,14 @@ bool CopyHostFile(const std::filesystem::path& source, const std::filesystem::pa
       return false;
     }
     if (!output.Write(buffer.data(), count)) {
-      error = "Failed while writing " + destination.string() + ".";
+      error = "Failed while writing " + destination.string() + (output.FailureReason().empty() ? "." : " (" + output.FailureReason() + ").");
       return false;
     }
     offset += count;
     progress.copied_bytes.fetch_add(count, std::memory_order_relaxed);
   }
   if (!output.Close()) {
-    error = "Failed while writing " + destination.string() + ".";
+    error = "Failed while writing " + destination.string() + (output.FailureReason().empty() ? "." : " (" + output.FailureReason() + ").");
     return false;
   }
   return true;

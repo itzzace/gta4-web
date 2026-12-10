@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -40,7 +41,6 @@
 #if defined(_WIN32)
 #include <malloc.h>
 #else
-#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -277,6 +277,20 @@ class OutFile {
     return ok_;
   }
 
+  // Why the write that failed did: the system's words, and what to do when
+  // the storage is full. Empty when nothing failed or the reason isn't known.
+  std::string FailureReason() const {
+    if (!error_) return {};
+    std::string text = std::strerror(error_);
+    if (error_ == ENOSPC
+#if defined(EDQUOT)
+        || error_ == EDQUOT
+#endif
+    )
+      text += " - the disk or the browser's storage for this page is full: free some disk space and try again";
+    return text;
+  }
+
   // Writes what's waiting and closes the file; false if any write failed.
   bool Close() {
     if (!open_) return ok_;
@@ -325,9 +339,17 @@ class OutFile {
 #if defined(_WIN32)
     left -= std::fwrite(p, 1, left, file_);
 #else
+    int retries = 0;
     while (left) {
       const ssize_t n = ::write(fd_, p, left);
       if (n < 0 && errno == EINTR) continue;
+      // (a failure that may pass - the browser's storage busy or briefly
+      // refusing a write: a few more tries, a moment apart, before giving up)
+      if (n < 0 && (errno == EIO || errno == EAGAIN || errno == EBUSY) && retries < 5) {
+        ++retries;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100 << retries));
+        continue;
+      }
       if (n < 0 && errno == EINVAL && direct_) {
         // the kernel won't write this directly (the last piece's size):
         // through the cache from here
@@ -343,6 +365,9 @@ class OutFile {
     GetStats().write_ns += detail::NowNs() - start;
     if (left) {
       ok_ = false;
+#if !defined(_WIN32)
+      error_ = errno;
+#endif
       return;
     }
     written_ += length;
@@ -381,6 +406,7 @@ class OutFile {
   uint64_t reserved_ = 0, size_ = 0;
 #endif
   bool open_ = false, ok_ = false;
+  int error_ = 0;  // (the errno of the write that failed)
   AlignedBuffer* gather_ = nullptr;
   AlignedBuffer own_;
   size_t pending_ = 0;

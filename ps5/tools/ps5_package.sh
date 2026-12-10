@@ -53,8 +53,16 @@ radv_link_recipe "$stage" "$sdk_root" "$radv_archive"
 # stat("") / lstat("") as on Linux (ps5_stat.c, through --wrap).
 "$sdk_root/bin/prospero-clang" -c -O2 -fno-visibility-from-dllstorageclass -o "$stage/build/ps5_stat.o" "$ps5dir/tools/ps5_stat.c"
 
+# ThinLTO (GTA4_PS5_THINLTO, the default): the link finishes the build, two
+# jobs at a time, with a cache so a change to one file redoes only what it
+# touches. The hottest game functions go first in the program, in the order
+# the Android port's profile found (lld leaves out names it doesn't have).
+lto_flags=(--thinlto-jobs="${PS5_LTO_JOBS:-2}" --thinlto-cache-dir="$stage/thinlto-cache" --lto-O3)
+order_file="$ps5dir/../glue/rexglue-sdk-main/gta4-recomp/android_symbol_order.txt"
+[[ -f $order_file ]] && lto_flags+=(--symbol-ordering-file="$order_file" --no-warn-symbol-ordering)
 link_pie() {  # extra objects, if any
     "$sdk_root/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
+        "${lto_flags[@]}" \
         --version-script "$tri/tooling/native/app-symbols.map" --exclude-libs=ALL \
         --wrap=stat --wrap=lstat \
         --wrap=sceVideoOutIsOutputSupported --wrap=sceVideoOutConfigureOutput --wrap=sceVideoOutSetFlipRate \
@@ -159,5 +167,11 @@ zlib=${ZLIB:-$tri/.deps/native/zlib/root/usr}
 make -s -C "$ps5dir/payload/installer" PS5_PAYLOAD_SDK="$sdk_root" ZLIB="$zlib"
 mkdir -p "$app/payloads"
 cp "$ps5dir/payload/installer/gta4-ps5-installer.elf" "$app/payloads/"
+# RecompTrophy's relay and watcher (ps5/payload/trophies, GPL-3.0, by lamarking,
+# used with permission): the game sends them to the loader to put its trophies
+# in the PS5's own list and show the PS5's trophy pop-ups.
+make -s -C "$ps5dir/payload/trophies" PS5_PAYLOAD_SDK="$sdk_root"
+cp "$ps5dir/payload/trophies/recomptrophy-relay.elf" "$ps5dir/payload/trophies/recomptrophy-watcher.elf" \
+    "$app/payloads/"
 "$tool" self --inspect --file "$app/eboot.bin" | tail -3
 echo "==> $app ($(stat -c %s "$app/eboot.bin") bytes)"

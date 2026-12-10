@@ -90,6 +90,14 @@ uint32_t g_texture_generation = 1;
 // decodes them again when those changed (16 KiB at most: cheaper than the
 // decode, and the page then uploads only the ones that did change).
 constexpr uint32_t kRedecodeArea = 64 * 64;
+// Also checked each frame: the 32-bit float textures up to 128x128 the game
+// keeps vehicle damage in (vertex shaders displace a car's body by them) and
+// rewrites in place, without an unlock - the cache otherwise kept a car's
+// first impact only (GitHub issue 6; LibertyRecompAndroid's 0.5.9.2 fix).
+constexpr uint32_t kRedecodeFloatArea = 128 * 128;
+bool RedecodeEachFrame(xenos::TextureFormat format, uint32_t area) {
+  return area <= kRedecodeArea || (format == xenos::TextureFormat::k_32_FLOAT && area <= kRedecodeFloatArea);
+}
 uint32_t g_frame_number = 0;
 TextureSlot g_texture_slots[kMaxTextures];
 WebTexture g_textures[kMaxTextures];
@@ -837,7 +845,8 @@ uint32_t TextureFor(uint32_t device, uint32_t stage = 0, bool targets = true) {
     TextureSlot& entry = g_texture_slots[i];
     if (entry.key == key && entry.swizzle == fetch.swizzle) {
       entry.used_frame = g_frame_number;
-      const bool small = uint32_t(fetch.size_2d.width + 1) * (fetch.size_2d.height + 1) <= kRedecodeArea;
+      const bool small = RedecodeEachFrame(xenos::TextureFormat(fetch.format),
+                                           uint32_t(fetch.size_2d.width + 1) * (fetch.size_2d.height + 1));
       // (once a frame: a texture is looked up for each draw using it)
       uint64_t whole = 0;
       bool redecode = false;
@@ -851,6 +860,14 @@ uint32_t TextureFor(uint32_t device, uint32_t stage = 0, bool targets = true) {
         redecode = ContentSample(entry.address, entry.size) != entry.content;
       }
       if (redecode && TextureInfo::Prepare(fetch, &info) && FillSlot(entry, info, fetch.swizzle)) {
+        // (the first vehicle-damage textures seen changing, for the log)
+        if (xenos::TextureFormat(fetch.format) == xenos::TextureFormat::k_32_FLOAT &&
+            uint32_t(fetch.size_2d.width + 1) * (fetch.size_2d.height + 1) > kRedecodeArea) {
+          static int logged = 0;
+          if (logged++ < 6)
+            REXLOG_INFO("web capture: a {}x{} 32-bit float texture (vehicle damage) changed and was decoded again",
+                        fetch.size_2d.width + 1, fetch.size_2d.height + 1);
+        }
         entry.decoded_frame = g_frame_number;
         g_textures[i].format = TextureFormatWord(entry, info);
         entry.content = ContentSample(entry.address, entry.size);
@@ -918,7 +935,8 @@ uint32_t TextureFor(uint32_t device, uint32_t stage = 0, bool targets = true) {
   entry.address = info.memory.base_address;
   entry.size = std::min<uint32_t>(info.memory.base_size ? info.memory.base_size : 4096, 64u << 20);
   entry.content = ContentSample(entry.address, entry.size);
-  entry.whole = uint32_t(info.width + 1) * (info.height + 1) <= kRedecodeArea ? WholeContent(entry.address, entry.size) : 0;
+  entry.whole = RedecodeEachFrame(xenos::TextureFormat(fetch.format), uint32_t(info.width + 1) * (info.height + 1))
+                    ? WholeContent(entry.address, entry.size) : 0;
   g_texture_lookup[lookup] = slot;
   NoteControlsPicture(fetch, entry.address);
   g_textures[slot] = {info.width + 1, info.height + 1,

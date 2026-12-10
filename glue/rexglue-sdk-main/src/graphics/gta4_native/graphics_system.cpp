@@ -4,6 +4,7 @@
 #endif
 #include <rex/graphics/gta4_native/fusion_tone_lut.h>
 #include <rex/graphics/gta4_native/modern_effect_constants.h>
+#include "cached_cvar.h"
 #include "core/font_atlas.h"
 #include "native_profile_labels.h"
 #include "graphics_system.h"
@@ -309,10 +310,18 @@ REXCVAR_DEFINE_BOOL(gta4_native_fg_motion_audit, !REX_PLATFORM_PS5, "GTA IV/Grap
 // generated), with their shaders, so one test session names them.
 static void NoteFgMotionLost(const char* why, const void* vertex_shader, const void* pixel_shader,
                              uint64_t vertex_hash, uint64_t pixel_hash) {
-  static std::atomic<uint32_t> logged{0};
-  if (!rex::frame_stats::g_frame_generation_active.load(std::memory_order_relaxed) ||
-      logged.fetch_add(1, std::memory_order_relaxed) >= 16)
-    return;
+  // (each shader pair and reason once, up to 48: one draw can hide the next)
+  static std::mutex mutex;
+  static std::vector<std::pair<uint64_t, const char*>> seen;
+  if (!rex::frame_stats::g_frame_generation_active.load(std::memory_order_relaxed)) return;
+  const uint64_t key = (vertex_shader ? vertex_hash : 0) * 31 ^ (pixel_shader ? pixel_hash : 0);
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (seen.size() >= 48) return;
+    for (const auto& [k, w] : seen)
+      if (k == key && w == why) return;
+    seen.emplace_back(key, why);
+  }
   REXLOG_INFO("ps5 frame generation: motion lost at a draw ({}): vertex shader {:016X}, pixel shader {:016X}", why,
               vertex_shader ? vertex_hash : 0, pixel_shader ? pixel_hash : 0);
 }
@@ -462,14 +471,20 @@ REXCVAR_DEFINE_STRING(ps5_renderer_cpus, "cores", "PS5",
 // on a cache line the other renderer threads also write), and the lines a
 // capture touches are fetched ahead. Same commands, same pictures; classic is
 // the method before it, kept for comparison.
+// Own core (core): lean, run by a capture thread on a core of its own, the
+// game's thread only copying each command and what it changed into a ring
+// (capture_thread.inc). Compare: own core and lean in turn, 10 s each.
 REXCVAR_DEFINE_STRING(ps5_lean_capture, "on", "PS5",
-                      "Game thread capture: lean (on), classic (off), or compare (lean, its extra "
-                      "prefetching off and on in turn, 10 s each, for the timing report)")
-    .allowed({"on", "off", "compare"});
+                      "Game thread capture: on its own core (core), lean (on), classic (off), or "
+                      "compare (own core and lean in turn, 10 s each, for the timing report)")
+    .allowed({"core", "on", "off", "compare"});
 // [ps5 port] Read by the draw, clear and resolve hooks (gta4_native_hooks.cpp):
 // on the frames in between, the environment reflection map (car paint, glass)
 // is not redrawn and keeps the last one; its commands never reach the renderer.
 // Every other frame by default on the PS5 (hard to tell apart in motion).
+REXCVAR_DEFINE_BOOL(ps5_fg_hud_alpha_guard, true, "PS5",
+                    "Frame generation: a frame whose HUD blends with the screen's alpha (the radar) is shown as "
+                    "the game drew it, without a generated frame");
 REXCVAR_DEFINE_UINT32(ps5_environment_reflection_every, REX_PLATFORM_PS5 ? 2 : 1, "PS5",
                       "Redraw the environment reflection map (cars, glass) every Nth frame")
     .range(1, 4);
@@ -4052,6 +4067,10 @@ uint32_t Gta4NativeGraphicsSystem::GetTitleCommandAbi(uint32_t title_id) const {
   return title_id == kTitleId ? kTitleCommandAbi : 0;
 }
 
+#if REX_PLATFORM_PS5
+#include "capture_thread.inc"
+#endif
+
 void Gta4NativeGraphicsSystem::PublishStagedDrawCommandsLocked() {
   for (auto& staged : staged_draw_commands_) {
     staged->diagnostic_submit_sequence = ++diagnostic_submit_sequence_;
@@ -4061,8 +4080,17 @@ void Gta4NativeGraphicsSystem::PublishStagedDrawCommandsLocked() {
   staged_draw_commands_.clear();
 }
 
+#if REX_PLATFORM_PS5
+// (SubmitTitleCommand itself: capture_thread.inc)
+bool Gta4NativeGraphicsSystem::SubmitTitleCommandHere(uint32_t title_id, uint32_t abi_version,
+                                                      const void* command, size_t command_size,
+                                                      uint32_t shadow_device, const uint8_t* shadow,
+                                                      const uint8_t* up_payload, const uint8_t* objects,
+                                                      uint32_t object_count) {
+#else
 bool Gta4NativeGraphicsSystem::SubmitTitleCommand(uint32_t title_id, uint32_t abi_version,
                                                   const void* command, size_t command_size) {
+#endif
   if (title_id != kTitleId || !command || !memory_) {
     return false;
   }
@@ -4109,6 +4137,29 @@ bool Gta4NativeGraphicsSystem::SubmitTitleCommand(uint32_t title_id, uint32_t ab
        g_native_profile_capture_requested.load(std::memory_order_acquire));
   const uint64_t capture_begin = profile_transport ? profile::CpuTick() : 0;
   std::unique_lock capture_lock(command_capture_mutex_);
+#if REX_PLATFORM_PS5
+  // [ps5 port] The capture thread's copy of the device and the payload it was
+  // sent, for this command only (another thread's capture never sees them).
+  struct CaptureCopyScope {
+    Gta4NativeGraphicsSystem& self;
+    CaptureCopyScope(Gta4NativeGraphicsSystem& s, uint32_t device, const uint8_t* copy, const uint8_t* up,
+                     const uint8_t* objects, uint32_t object_count)
+        : self(s) {
+      self.capture_shadow_device_ = copy ? device : 0;
+      self.capture_shadow_memory_ = copy;
+      self.capture_up_payload_ = up;
+      self.capture_objects_ = objects;
+      self.capture_object_count_ = objects ? object_count : 0;
+    }
+    ~CaptureCopyScope() {
+      self.capture_shadow_device_ = 0;
+      self.capture_shadow_memory_ = nullptr;
+      self.capture_up_payload_ = nullptr;
+      self.capture_objects_ = nullptr;
+      self.capture_object_count_ = 0;
+    }
+  } capture_copy_scope(*this, shadow_device, shadow, up_payload, objects, object_count);
+#endif
   const uint64_t capture_acquired = profile_transport ? profile::CpuTick() : 0;
   ++title_commands_submitted_;
   if (!phone_envelope && !tv_envelope && !fire_envelope && !profile_transport &&
@@ -4253,7 +4304,9 @@ bool Gta4NativeGraphicsSystem::SubmitTitleCommand(uint32_t title_id, uint32_t ab
              (render_queue_.size() < kMaximumQueuedCommands && queued_title_presents_ < MaxQueuedTitlePresents());
     });
 #if REX_PLATFORM_PS5
-    if (producer_wait_begin_ns)  // the game held up by the renderer (a full queue)
+    // the game held up by the renderer (a full queue); on the capture thread,
+    // the game waits on the ring instead (counted there)
+    if (producer_wait_begin_ns && !t_capture_thread)
       rex::frame_stats::NoteTitleSlotWait(uint64_t(rex::frame_stats::NowNs() - producer_wait_begin_ns) / 1000);
 #endif
     const uint64_t backpressure_end = profile_transport ? profile::CpuTick() : 0;
@@ -4370,8 +4423,8 @@ bool Gta4NativeGraphicsSystem::ExecuteTitleCommand(uint32_t title_id, uint32_t a
     }
     std::lock_guard lock(temporal_provider_mutex_);
     const auto aa = ResolveAntiAliasingConfiguration(
-        rex::cvar::Query<std::string>("gta4_native_anti_aliasing"), REXCVAR_GET(gta4_native_msaa),
-        REXCVAR_GET(gta4_native_spatial_aa), rex::cvar::Query<bool>("gta4_native_anti_aliasing_unified"));
+        CachedQuery<std::string>("gta4_native_anti_aliasing"), REXCVAR_GET(gta4_native_msaa),
+        REXCVAR_GET(gta4_native_spatial_aa), CachedQuery<bool>("gta4_native_anti_aliasing_unified"));
     const auto route = GetAntiAliasingRoute(aa.mode);
     if (route.scene_sample_count != 1 || route.supersampling_pixel_factor != 1) {
       answer.status = TemporalUpscalerStatus::kUnsupportedQuality;
@@ -4457,6 +4510,12 @@ bool Gta4NativeGraphicsSystem::ExecuteTitleCommand(uint32_t title_id, uint32_t a
     return false;
   }
 
+#if REX_PLATFORM_PS5
+  // [ps5 port] With capture on its own core: after everything the game
+  // submitted before it has been captured, and no other submission until done.
+  std::unique_lock<CaptureMutex> push_lock(capture_push_mutex_);
+  FinishCaptureOnCore();
+#endif
   std::unique_lock capture_lock(command_capture_mutex_);
   auto native_command_owner = native_command_pool_.Make();
   NativeCommand& native_command = *native_command_owner;
@@ -4628,6 +4687,13 @@ Gta4NativeGraphicsSystem::DecodeFixedFunctionState(std::span<const uint8_t> devi
   return state;
 }
 
+// [ps5 port] The device state the capture reads: on the capture thread, its
+// copy of the device (capture_thread.inc); otherwise the device itself.
+#if REX_PLATFORM_PS5
+#define CaptureDeviceMemoryOf(device) CaptureDeviceMemory(device)
+#else
+#define CaptureDeviceMemoryOf(device) memory_->TranslateVirtual<const uint8_t*>(device)
+#endif
 bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_t command_size,
                                                       NativeCommand& native_command) {
   auto reject = [command_size](CommandType type, const char* reason) {
@@ -5105,7 +5171,7 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
   if (draw_command || header.type == CommandType::kClear) {
     const uint32_t device = CommandDevice(header.type, command);
     const NativeDirtyState* dirty_state = CommandDirtyState(header.type, command);
-    const uint8_t* device_memory = memory_->TranslateVirtual<const uint8_t*>(device);
+    const uint8_t* device_memory = CaptureDeviceMemoryOf(device);
     if (!device_memory) {
       return reject(header.type, "device-state-translation");
     }
@@ -5330,7 +5396,13 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       return reject(header.type, "up-payload-range");
     }
     if (draw.vertex_data_size) {
+#if REX_PLATFORM_PS5
+      // (on the capture thread: the copy the game's thread put in the ring)
+      const uint8_t* vertex_data = capture_up_payload_ ? capture_up_payload_
+                                                       : memory_->TranslateVirtual<const uint8_t*>(draw.vertex_data);
+#else
       const uint8_t* vertex_data = memory_->TranslateVirtual<const uint8_t*>(draw.vertex_data);
+#endif
       if (!vertex_data) {
         return reject(header.type, "up-payload-translation");
       }
@@ -5343,7 +5415,7 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
   } else if (header.type == CommandType::kDrawPrimitive ||
              header.type == CommandType::kDrawIndexedPrimitive) {
     const uint32_t device = CommandDevice(header.type, command);
-    const uint8_t* device_memory = memory_->TranslateVirtual<const uint8_t*>(device);
+    const uint8_t* device_memory = CaptureDeviceMemoryOf(device);
     if (!device_memory) {
       return reject(header.type, "vertex-state-translation");
     }
@@ -5421,7 +5493,7 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       vertex_texture_mask |= state.memo_vertex_texture_mask;
     }
 
-    const uint8_t* device_memory = memory_->TranslateVirtual<const uint8_t*>(device);
+    const uint8_t* device_memory = CaptureDeviceMemoryOf(device);
     if (!device_memory) {
       return reject(header.type, "texture-state-translation");
     }
@@ -5697,7 +5769,11 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle, bool hold, bool
     return std::shared_ptr<const NativeBufferResource>{};
   };
 
+#if REX_PLATFORM_PS5
+  const uint8_t* object = CaptureObjectMemory(handle);  // (as at the draw, on the capture thread)
+#else
   const uint8_t* object = memory_->TranslateVirtual<const uint8_t*>(handle);
+#endif
   if (!object) {
     return reject("object-translation", 0, 0, 0);
   }
@@ -5980,7 +6056,11 @@ SurfaceDescriptor Gta4NativeGraphicsSystem::CaptureSurfaceDescriptor(uint32_t ha
   if (!handle) {
     return descriptor;
   }
+#if REX_PLATFORM_PS5
+  const uint8_t* object = CaptureObjectMemory(handle);  // (as at the draw, on the capture thread)
+#else
   const uint8_t* object = memory_->TranslateVirtual<const uint8_t*>(handle);
+#endif
   if (!object) {
     REXLOG_WARN("gta4-native-surface: unable to translate snapshot surface {:08X}", handle);
     return descriptor;
@@ -6935,8 +7015,8 @@ void Gta4NativeGraphicsSystem::BeginModernShaderFrame() {
   postfx_filtered_scene_.reset();
   // Registry queries synchronize with frontend writers. One complete title
   // frame sees one filtering policy; no per-draw string copies or mixed modes.
-  const auto filtering = rex::cvar::Query<std::string>("gta4_texture_filtering");
-  const auto anisotropy = rex::cvar::Query<std::string>("gta4_anisotropic_filtering");
+  const auto filtering = CachedQuery<std::string>("gta4_texture_filtering");
+  const auto anisotropy = CachedQuery<std::string>("gta4_anisotropic_filtering");
   if (filtering != active_texture_filtering_) {
     active_texture_filtering_ = filtering; texture_filtering_trace_pending_ = true;
   }
@@ -7012,7 +7092,12 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
   rex::frame_stats::FollowRendererCpuMask(worker_cpu_mask_applied_, rex::frame_stats::RendererRole::kWorker);
   rex::frame_stats::g_lean_capture.store(REXCVAR_GET(ps5_lean_capture) != "off",
                                          std::memory_order_relaxed);
-  rex::frame_stats::g_lean_capture_compare.store(REXCVAR_GET(ps5_lean_capture) == "compare",
+  rex::frame_stats::g_capture_on_core.store(REXCVAR_GET(ps5_lean_capture) == "core" ||
+                                                REXCVAR_GET(ps5_lean_capture) == "compare",
+                                            std::memory_order_relaxed);
+  rex::frame_stats::g_capture_core_compare.store(REXCVAR_GET(ps5_lean_capture) == "compare",
+                                                 std::memory_order_relaxed);
+  rex::frame_stats::g_capture_cpu_reserved.store(rex::frame_stats::g_capture_on_core.load(std::memory_order_relaxed),
                                                  std::memory_order_relaxed);
 #endif
   std::vector<std::pair<RenderPhase, uint32_t>> render_phase_stack;
@@ -8053,7 +8138,7 @@ void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
   // between 1.0 and the minimum every ~30 s: it now drops only while two
   // windows in a row miss the 30 Hz target clearly, in small spaced steps,
   // and climbs back once the last three seconds average near the target.
-  if (rex::cvar::GetFlagByName("gta4_dynamic_draw_distance") != "true") {
+  if (CachedFlagByName("gta4_dynamic_draw_distance") != "true") {
     dynamic_draw_distance_factor_ = 1.0;
     return;
   }
@@ -8068,7 +8153,7 @@ void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
       dynamic_draw_distance_interval_ms_ * 0.9 + std::min(interval_ms, 100.0) * 0.1;
   double minimum = 0.7;
   try {
-    minimum = std::clamp(std::stod(rex::cvar::GetFlagByName("gta4_dynamic_draw_distance_min")), 0.25, 1.0);
+    minimum = std::clamp(std::stod(CachedFlagByName("gta4_dynamic_draw_distance_min")), 0.25, 1.0);
   } catch (...) {
   }
   double factor = dynamic_draw_distance_factor_;
@@ -29893,7 +29978,7 @@ bool Gta4NativeGraphicsSystem::RecordPresent(
       return false;
     }
     const SmaaQuality quality =
-        ParseSmaaQuality(rex::cvar::Query<std::string>("gta4_native_smaa_quality"));
+        ParseSmaaQuality(CachedQuery<std::string>("gta4_native_smaa_quality"));
     smaa_applied = smaa_pipeline_.Record(
         command_buffer, vulkan_device, frame_descriptor_pool_, native_pipeline_cache_,
         shader_source_image, shader_source_view, *shader_source_layout,
@@ -30022,19 +30107,19 @@ bool Gta4NativeGraphicsSystem::RecordPresent(
       constants.destination_height = int32_t(presenter_height);
       constants.hdr_headroom = std::max(1.0f, hdr_headroom);
       const auto configured_hdr_mode = rex::graphics::gta4_native::ParseHdrMode(
-          rex::cvar::GetFlagByName("gta4_native_hdr_mode"));
+          CachedFlagByName("gta4_native_hdr_mode"));
       const auto effective_hdr_mode =
           hdr_output ? configured_hdr_mode.value_or(rex::graphics::gta4_native::HdrMode::kScRgb)
                      : rex::graphics::gta4_native::HdrMode::kOff;
       constants.hdr_mode = uint32_t(effective_hdr_mode);
       constants.paper_white_nits = static_cast<float>(
-          std::clamp(rex::cvar::Query<double>("gta4_native_hdr_paper_white_nits"), 80.0, 500.0));
+          std::clamp(CachedQuery<double>("gta4_native_hdr_paper_white_nits"), 80.0, 500.0));
       constants.peak_nits = static_cast<float>(
-          std::clamp(rex::cvar::Query<double>("gta4_native_hdr_peak_nits"), 80.0, 2000.0));
+          std::clamp(CachedQuery<double>("gta4_native_hdr_peak_nits"), 80.0, 2000.0));
       constants.shoulder_start = static_cast<float>(
-          std::clamp(rex::cvar::Query<double>("gta4_native_auto_hdr_shoulder_start"), 0.0, 1.0));
+          std::clamp(CachedQuery<double>("gta4_native_auto_hdr_shoulder_start"), 0.0, 1.0));
       constants.shoulder_power = static_cast<float>(
-          std::clamp(rex::cvar::Query<double>("gta4_native_auto_hdr_shoulder_power"), 1.0, 10.0));
+          std::clamp(CachedQuery<double>("gta4_native_auto_hdr_shoulder_power"), 1.0, 10.0));
       const uint32_t aa_bits = temporal_resolved_ ? 0 : GetNativePresentationAABits();
       const uint32_t ssaa_bits = ssaa_applied ? 32u : 0u;
       constants.output_mode = (hdr_output ? 1u : 0u) | aa_bits | ssaa_bits | 4u |
@@ -30056,7 +30141,7 @@ bool Gta4NativeGraphicsSystem::RecordPresent(
               constants.shoulder_power, aa_bits, bool(ssaa_bits), constants.output_mode));
       }
       if (!aa_bits && !ssaa_bits &&
-          rex::cvar::Query<std::string>("gta4_native_upscaler") == "fsr1") {
+          CachedQuery<std::string>("gta4_native_upscaler") == "fsr1") {
         static std::atomic<bool> logged_fsr_without_aa{false};
         if (!logged_fsr_without_aa.exchange(true)) {
           REXLOG_WARN(
@@ -39469,7 +39554,7 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
           // shows the generated and the real image on consecutive vblanks.
           .frame_rate_limit = REX_PLATFORM_PS5 && REXCVAR_GET(ps5_decoupled_presentation)
                                   ? 0u
-                                  : rex::cvar::Query<uint32_t>("gta4_frame_limit"),
+                                  : CachedQuery<uint32_t>("gta4_frame_limit"),
 
           // (Frame generation pairs frames through this hold: kept for it.)
           .producer_backpressure = present.device != 0 &&
@@ -39879,6 +39964,9 @@ void Gta4NativeGraphicsSystem::Shutdown() {
       render_worker_.join();
     }
   }
+#if REX_PLATFORM_PS5
+  StopCaptureThread();
+#endif
   ShutdownDeferredDiagnosticWorker();
 
   {

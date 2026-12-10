@@ -170,7 +170,15 @@ struct Audio {
 // The pages, in the order of the top bar. Display, Game and Debug are the
 // settings, by section. Debug is shown only with the debug options (Hub's
 // debug_options_).
+// [ps5 port] 1.1: the Trophies tab is no longer shown (its trophies are read
+// from the game by a separate PS5 app); it stays last, after Debug.
+#if defined(__EMSCRIPTEN__)
+// [web port] The Trophies tab (shown as Achievements) stays: the browser has no
+// system list of them, unlike the PS5 since 1.1.
 enum Tab { kHome, kDisplayTab, kGameTab, kEpisodesTab, kSavesTab, kTrophiesTab, kAboutTab, kDebugTab, kTabCount };
+#else
+enum Tab { kHome, kDisplayTab, kGameTab, kEpisodesTab, kSavesTab, kAboutTab, kDebugTab, kTrophiesTab, kTabCount };
+#endif
 
 class Hub {
  public:
@@ -295,7 +303,7 @@ class Hub {
   float about_hold_ = 0;         // how long Cross has been held on About
   bool about_hold_done_ = false;  // (switched: not again until it's let go)
   static constexpr float kUnlockHold = 3, kUnlockShow = 0.6f;
-  int TabsShown() const { return debug_options_ ? kTabCount : kDebugTab; }  // (Debug is the last)
+  int TabsShown() const { return debug_options_ ? kDebugTab + 1 : kDebugTab; }  // (Debug the last shown)
   bool Shown(const Setting& r) const;
   void KeepHiddenSettings();
 #if defined(__EMSCRIPTEN__)

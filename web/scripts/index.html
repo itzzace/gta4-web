@@ -217,6 +217,12 @@
     const bar = document.getElementById('bar'), debug = document.getElementById('debug');
     const logButton = document.getElementById('log-button'), fullButton = document.getElementById('fullscreen-button');
     debug.hidden = !new URLSearchParams(location.search).has('log');
+    // (out of the keyboard's way: a clicked button kept the focus, and the
+    // game's keys - Space, Enter - then pressed it again, so the next "click"
+    // in the game toggled fullscreen; GitHub issue 6)
+    // (on the bar, so the Touch button touchinput.js adds later is covered too)
+    bar.addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });  // (no focus)
+    bar.addEventListener('click', e => e.target.closest('button')?.blur());
     logButton.onclick = () => { debug.hidden = !debug.hidden; };
     const root = document.documentElement;
     if (!root.requestFullscreen && !root.webkitRequestFullscreen) fullButton.hidden = true;

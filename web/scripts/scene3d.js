@@ -1206,6 +1206,12 @@ fn dec3n(v: u32) -> vec4<f32> {
       const declTable = Number(m.getBigUint64(frame + 64, true));
       const eventTable = Number(m.getBigUint64(frame + 56, true));
       const screenBase = m.getUint32(frame + 72, true);  // the front buffer's resolve id
+      // (the frame's draw bytes, WebFrame::draw_bytes: part of the header,
+      // read with it - once the game may publish, it rewrites these too, and
+      // a later read paired this frame's draws with the next frame's bytes:
+      // their constants fell outside the block, a misaligned offset GPUs other
+      // than Apple's reject, losing the frame)
+      const bytesBase = Number(m.getBigUint64(frame + 88, true)), bytesSize = m.getUint32(frame + 96, true);
       // (the header read: the game may now publish its next frame into the
       // other list - index.html, WebFrame::reading)
       if (this.onHeaderRead) this.onHeaderRead();
@@ -1227,8 +1233,9 @@ fn dec3n(v: u32) -> vec4<f32> {
       // buffers at their offsets in it. (Bindings name 4 KiB, which may run on
       // over the next blocks - they are read-only - and into the padding.)
       const drawEvents = events.filter(e => e.kind === 0);
-      const bytesBase = Number(m.getBigUint64(frame + 88, true)), bytesSize = m.getUint32(frame + 96, true);
-      const constantSize = bytesSize;
+      // (the padding after the block, which an unresolved pointer reads, at a
+      // 256-byte offset as dynamic offsets must be)
+      const constantSize = (bytesSize + 255) & ~255;
       const constantBytes = keptBytes('constantBytes', constantSize + 4096);
       if (bytesSize && bytesBase > 0 && bytesBase + bytesSize <= heap.byteLength) {
         constantBytes.set(new Uint8Array(heap, bytesBase, bytesSize));
@@ -1240,7 +1247,7 @@ fn dec3n(v: u32) -> vec4<f32> {
       for (const d of drawEvents) {
         d.cOff = [offsetOf(d.constants), offsetOf(d.psConstants), offsetOf(d.sharedConstants)];
       }
-      constantBytes.fill(0, constantSize, constantSize + 4096);
+      constantBytes.fill(0, bytesSize, constantSize + 4096);
       // (window.s3dNoClip, debugging: no draw's user clip plane enabled, the
       // shared constants' byte at 0x240)
       if (window.s3dNoClip) for (const d of drawEvents) constantBytes[d.cOff[2] + 0x240] = 0;
