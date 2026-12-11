@@ -776,6 +776,7 @@
 <script src="record.js"></script>
 <script src="scene3d.js"></script>
 <script src="webui.js"></script>
+<script src="saves-sync.js"></script>
 <script>
   // The engine, fetched by the page rather than by its own script tag, so a
   // page served over the internet shows how far the download is and survives
@@ -829,7 +830,20 @@
       script.onerror = () => reject(new Error('could not run ' + src));
       document.body.appendChild(script);
     });
+    // The saves on this computer's disk brought in before the engine reads
+    // them, then kept there as they change (saves-sync.js: browser storage is
+    // per address, the folder on disk isn't).
+    const saves = (async () => {
+      try {
+        const state = await SavesSync.start({ root: await navigator.storage.getDirectory(),
+                                              origin: location.origin, log: text => line('web: ' + text) });
+        if (state) SavesSync.watch(state);
+      } catch (e) {
+        line('web: saves stay in this browser only (' + (e.message || e) + ')', true);
+      }
+    })();
     retried('the game engine', 'gta4.js', response => response.text())
+      .then(async code => { await saves; return code; })
       .then(code => run(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))))
       .then(() => run('gameinput.js'))
       .then(() => run('demo.js'))

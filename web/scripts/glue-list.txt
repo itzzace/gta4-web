@@ -67,5 +67,4 @@ gta4-recomp/src/gta4_keyboard_prompts.cpp
 gta4-recomp/src/web/web_stale_object_guard.cpp
 gta4-recomp/src/ps5/game/memory_watch.cpp
 gta4-recomp/src/web/web_saves_transfer.cpp
-gta4-recomp/src/web/web_saves_disk.cpp
 gta4-recomp/src/web_audio_resample.cpp

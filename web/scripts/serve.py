@@ -10,7 +10,7 @@ The hub's install folder is a real folder on this computer (GTA4_WEB_FILES,
 default the repository's web/files): listed at
 /host/list/install, read at /host/file/install/<path>. (Xbox 360 saves aren't
 imported from here: each player picks theirs in the browser.)
-The game's saves are kept in GTA4_WEB_FILES/saves too (web_saves_disk.cpp):
+The game's saves are kept in GTA4_WEB_FILES/saves too (saves-sync.js):
 browser storage is per origin, so this way every port the game is opened at
 has the same ones. Listed at /host/list/saves, read at /host/file/saves/<path>,
 written with PUT and removed with DELETE there; a browser's copy the folder's
@@ -268,7 +268,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_PUT(self):
-        # A save written in the browser (web_saves_disk.cpp): written whole,
+        # A save written in the browser (saves-sync.js): written whole,
         # then put in place, so a reader never sees half of one.
         full = self.save_path()
         if not full:
