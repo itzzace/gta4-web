@@ -6,7 +6,8 @@ local server (serve.py) and opens the game in your browser.
 Usage: play.py [--port N] [disc image] [title update]      (GTA4_WEB_LAN=1: also on your Wi-Fi)
 
 --port (or GTA4_WEB_PORT) serves on another port when 8765 is taken. The browser
-keeps the install and saves per address, so a new port installs the game again.
+keeps the install per address, so a new port installs the game again (the saves
+are also kept in web/files/saves, so they come along).
 """
 
 import glob

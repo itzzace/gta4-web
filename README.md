@@ -25,13 +25,13 @@ The first start installs the game into the browser, which takes a few minutes an
 
 **Controls:** WASD and the mouse, Enter and Esc in menus, or plug in a controller. **F8** shows the FPS counter, and the buttons in the top right switch to fullscreen.
 
-**Saves** live in your browser. Back them up from the hub's *Saves* page (*Download Saves*), and bring 360 saves over with *Import Xbox 360 Saves*.
+**Saves** live in your browser and in `web/files/saves`, so every port and browser you play from on this computer has the same ones. Back them up from the hub's *Saves* page (*Download Saves*), and bring 360 saves over with *Import Xbox 360 Saves*.
 
 ### If it doesn't start
 - **Use Chrome or Edge** on a computer with about 8 GB of free memory. Safari, Firefox and iPhone / iPad browsers can't run it yet. While the game's window is open, http://localhost:8765/check.html shows what your browser is missing.
 - **"No disc image found"** means the `.iso` isn't in `game-files`. Only the **USA** Xbox 360 disc works, not PC, PS3 or other editions.
 - **Stuck installing?** Keep the tab in front: browsers slow down background tabs.
-- **Port 8765 already in use** by another program? Start it on a free port with `python3 play.py --port 8766` (or set `GTA4_WEB_PORT=8766`) and open http://localhost:8766/. The browser keeps the install and saves per address, so a new port installs the game again.
+- **Port 8765 already in use** by another program? Start it on a free port with `python3 play.py --port 8766` (or set `GTA4_WEB_PORT=8766`) and open http://localhost:8766/. The browser keeps the install per address, so a new port installs the game again; your saves come along, as they're also kept in `web/files/saves` on your computer.
 - **Play from another device on your Wi-Fi** (experimental, the server on a Mac for now): start it with `GTA4_WEB_LAN=1 python3 play.py` and open the setup address it prints on the other device, which walks you through trusting the certificate once. Phones and tablets mostly can't run the game yet: check them with `check.html` first.
 
 ## What's in it
@@ -41,7 +41,7 @@ The first start installs the game into the browser, which takes a few minutes an
 - The PS5 port's hub in the browser: Home, Display, Game, Episodes, Saves, Achievements and About
 - Keyboard and mouse, or a controller, with button prompts for PlayStation, Xbox 360, Xbox One / Series and Switch pads, and readable keyboard keycaps
 - The pause menu's Controls page drawn for each controller, and for the keyboard on foot and in a vehicle, put into your own copy of the game's menu textures when it installs
-- Saves kept in your browser, with Download Saves, Load Saves From a File and Xbox 360 save import (each player picks their own files)
+- Saves kept in your browser and in a folder on your computer (the same at every port), with Download Saves, Load Saves From a File and Xbox 360 save import (each player picks their own files)
 - A loading screen with install progress, a Fullscreen button and an FPS counter (F8)
 - Play from a phone or tablet on your Wi-Fi, served from your own computer (experimental), with a device check page
 

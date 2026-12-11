@@ -10,12 +10,17 @@ The hub's install folder is a real folder on this computer (GTA4_WEB_FILES,
 default the repository's web/files): listed at
 /host/list/install, read at /host/file/install/<path>. (Xbox 360 saves aren't
 imported from here: each player picks theirs in the browser.)
+The game's saves are kept in GTA4_WEB_FILES/saves too (web_saves_disk.cpp):
+browser storage is per origin, so this way every port the game is opened at
+has the same ones. Listed at /host/list/saves, read at /host/file/saves/<path>,
+written with PUT and removed with DELETE there; a browser's copy the folder's
+replaced is kept in saves/.from-browser.
 Listens on 127.0.0.1 only, unless GTA4_WEB_LAN=1: then it serves the Wi-Fi
 too, over HTTPS (a browser on another device only runs the game from a secure
 page), with a certificate from a local certificate authority (lan-cert.sh,
 kept in GTA4_WEB_FILES/lan-cert). A plain HTTP page on <port + 1> hands the
 iPad or phone that authority's certificate to install and trust, once. The
-upload route is off then.
+upload route and the saves folder are off then (each device keeps its own).
 
 Usage: serve.py <site dir> <iso path> <title update path> <rpf key path> [port]
 """
@@ -45,7 +50,8 @@ PS5 = os.path.abspath(os.environ.get("GTA4_PS5_DIR", os.path.join(ROOT, "ps5")))
 APP0 = {"/app0/hub/": os.path.join(PS5, "package", "hub"), "/app0/fonts/": os.path.join(PS5, "assets", "fonts")}
 
 FILES = os.path.abspath(os.environ.get("GTA4_WEB_FILES", os.path.join(ROOT, "web", "files")))
-HOST = {name: os.path.join(FILES, name) for name in ("install",)}
+HOST = {name: os.path.join(FILES, name) for name in ("install", "saves")}
+SAVE_LIMIT = 16 << 20
 for folder in HOST.values():
     os.makedirs(folder, exist_ok=True)
 
@@ -97,8 +103,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path.startswith(prefix):
                 full = os.path.abspath(os.path.join(root, path[len(prefix):]))
                 return full if full.startswith(root + os.sep) and os.path.isfile(full) else None
-        match = re.match(r"/host/file/(install)/(.+)$", path)
+        match = re.match(r"/host/file/(install|saves)/(.+)$", path)
         if match:
+            if match.group(1) == "saves" and LAN:
+                return None
             root = HOST[match.group(1)]
             full = os.path.abspath(os.path.join(root, match.group(2)))
             return full if full.startswith(root + os.sep) and os.path.isfile(full) else None
@@ -201,11 +209,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.unquote(self.path.split("?", 1)[0])
         if path == "/host/info":
-            return self.text(f"install\t{shown(HOST['install'])}\n")
+            return self.text(f"install\t{shown(HOST['install'])}\n"
+                             + ("" if LAN else f"saves\t{shown(HOST['saves'])}\n"))
         if path == "/host/free":
             return self.text(f"{shutil.disk_usage(FILES).free}\n")
-        match = re.match(r"/host/list/(install)$", path)
+        match = re.match(r"/host/list/(install|saves)$", path)
         if match:
+            if match.group(1) == "saves" and LAN:
+                return self.send_error(404)
             return self.text(listing(match.group(1)))
         try:
             self.serve(True)
@@ -237,6 +248,58 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(204)
         self.common_headers("text/plain", 0)
         self.end_headers()
+
+    def save_path(self):
+        """The file in the saves folder a PUT or DELETE names, or None (an error sent)."""
+        if LAN:
+            self.send_error(403)
+            return None
+        match = re.match(r"/host/file/saves/(.+)$", urllib.parse.unquote(self.path.split("?", 1)[0]))
+        root = HOST["saves"]
+        full = os.path.abspath(os.path.join(root, match.group(1))) if match else ""
+        if not full.startswith(root + os.sep):
+            self.send_error(400)
+            return None
+        return full
+
+    def done(self):
+        self.send_response(204)
+        self.common_headers("text/plain", 0)
+        self.end_headers()
+
+    def do_PUT(self):
+        # A save written in the browser (web_saves_disk.cpp): written whole,
+        # then put in place, so a reader never sees half of one.
+        full = self.save_path()
+        if not full:
+            return
+        length = int(self.headers.get("Content-Length", "-1"))
+        if length < 0 or length > SAVE_LIMIT:
+            self.send_error(400)
+            return
+        data = self.rfile.read(length)
+        if len(data) != length:
+            self.send_error(400)
+            return
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        part = os.path.join(os.path.dirname(full), "." + os.path.basename(full) + ".part")
+        with open(part, "wb") as f:
+            f.write(data)
+        os.replace(part, full)
+        self.done()
+
+    def do_DELETE(self):
+        # A save deleted in the browser; its folders too once they're empty.
+        full = self.save_path()
+        if not full:
+            return
+        if os.path.isfile(full):
+            os.remove(full)
+        folder = os.path.dirname(full)
+        while folder != HOST["saves"] and folder.startswith(HOST["saves"] + os.sep) and not os.listdir(folder):
+            os.rmdir(folder)
+            folder = os.path.dirname(folder)
+        self.done()
 
     def do_HEAD(self):
         self.serve(False)

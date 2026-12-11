@@ -11,7 +11,9 @@
  *    not block on the network, so this cannot happen there.
  * 2. The Liberty Recompiled folder (game, saves, caches) lives in the
  *    browser's origin-private file system (OPFS), so the multi-GB install is
- *    kept on disk between visits instead of in memory.
+ *    kept on disk between visits instead of in memory. The saves are also
+ *    kept in the server's saves folder (web_saves_disk.cpp), as OPFS is per
+ *    origin and the game may be opened at another port.
  * 3. If the game is not installed yet, the installer runs without its dialog
  *    (which needs a renderer), from the mounted disc and update, and reports
  *    progress to the console.
@@ -37,6 +39,7 @@
 #include <rex/chrono/clock.h>
 
 #include "install/gta4_installer.h"
+#include "web_saves_disk.h"
 
 // Reports guest threads stuck in a kernel wait (core/ps5_diag_web.cpp).
 extern "C" void rex_web_start_wait_monitor();
@@ -258,6 +261,10 @@ extern "C" void rex_web_main_thread_init() {
     }
   }
 
+  // (the saves on the computer the page is served from too, so every address
+  // it's opened at has the same ones: web_saves_disk.cpp)
+  gta4web::SyncSavesWithDisk(std::filesystem::path(kLibertyRoot) / "saves",
+                             std::filesystem::path(kLibertyRoot) / "saves-on-disk.txt");
   SeedDisplaySettings();
 
   if (mounted) {

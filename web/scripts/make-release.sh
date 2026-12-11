@@ -76,9 +76,10 @@ GTA IV on the Web $VERSION - the Xbox 360 game, recompiled to run in your browse
 4. Keep the window that opens running while you play; close it to stop.
 
 Keyboard: WASD to move, mouse to look, Enter/Esc in menus. A controller works too.
-F8 shows the FPS counter. Saves stay in this browser: back them up from the hub's Saves page.
+F8 shows the FPS counter. Saves are kept in web/files/saves; back them up from the hub's Saves page.
 Not sure your computer can run it? Open http://localhost:8765/check.html while it runs.
-Port 8765 taken by another program? Run: python3 play.py --port 8766 (a new port installs again).
+Port 8765 taken by another program? Run: python3 play.py --port 8766 (a new port installs again;
+your saves come along: they're kept in web/files/saves too).
 
 Web port by itzzace, built on Liberty Recompiled (OZORDI), LibertyRecompAndroid (vaduur),
 the PS5 port (elripalda) and ReXGlue. GPL-3.0 (LICENSE.txt). Not affiliated with Rockstar
