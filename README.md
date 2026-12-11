@@ -31,6 +31,7 @@ The first start installs the game into the browser, which takes a few minutes an
 - **Use Chrome or Edge** on a computer with about 8 GB of free memory. Safari, Firefox and iPhone / iPad browsers can't run it yet. While the game's window is open, http://localhost:8765/check.html shows what your browser is missing.
 - **"No disc image found"** means the `.iso` isn't in `game-files`. Only the **USA** Xbox 360 disc works, not PC, PS3 or other editions.
 - **Stuck installing?** Keep the tab in front: browsers slow down background tabs.
+- **Port 8765 already in use** by another program? Start it on a free port with `python3 play.py --port 8766` (or set `GTA4_WEB_PORT=8766`) and open http://localhost:8766/. The browser keeps the install and saves per address, so a new port installs the game again.
 - **Play from another device on your Wi-Fi** (experimental, the server on a Mac for now): start it with `GTA4_WEB_LAN=1 python3 play.py` and open the setup address it prints on the other device, which walks you through trusting the certificate once. Phones and tablets mostly can't run the game yet: check them with `check.html` first.
 
 ## What's in it

@@ -3,7 +3,10 @@
 Title Update 8 in game-files/ (or takes their paths), checks them, starts the
 local server (serve.py) and opens the game in your browser.
 
-Usage: play.py [disc image] [title update]      (GTA4_WEB_LAN=1: also on your Wi-Fi)
+Usage: play.py [--port N] [disc image] [title update]      (GTA4_WEB_LAN=1: also on your Wi-Fi)
+
+--port (or GTA4_WEB_PORT) serves on another port when 8765 is taken. The browser
+keeps the install and saves per address, so a new port installs the game again.
 """
 
 import glob
@@ -35,13 +38,33 @@ def find(pattern):
     return found[0] if found else None
 
 
+def take_port(args):
+    # (--port N or --port=N, taken out of args; the rest are the disc image and title update)
+    value = os.environ.get("GTA4_WEB_PORT", str(PORT))
+    for i, arg in enumerate(args):
+        if arg == "--port":
+            value = args[i + 1] if i + 1 < len(args) else ""
+            del args[i:i + 2]
+            break
+        if arg.startswith("--port="):
+            value = arg.partition("=")[2]
+            del args[i]
+            break
+    # (Wi-Fi mode also serves the certificate page on port + 1)
+    if not value.isdigit() or not 0 < int(value) < 65535:
+        stop(f"The port has to be a number from 1 to 65534, not {value!r}.")
+    return int(value)
+
+
 def main():
     sys.stdout.reconfigure(line_buffering=True)
     lan = os.environ.get("GTA4_WEB_LAN") == "1"
     if sys.version_info < (3, 8):
         stop("Python 3.8 or newer is needed (python.org).")
-    disc = sys.argv[1] if len(sys.argv) > 1 else find("*.iso")
-    update = sys.argv[2] if len(sys.argv) > 2 else (find(UPDATE_NAME) or find("TU_*"))
+    args = sys.argv[1:]
+    port = take_port(args)
+    disc = args[0] if len(args) > 0 else find("*.iso")
+    update = args[1] if len(args) > 1 else (find(UPDATE_NAME) or find("TU_*"))
     if not disc or not os.path.isfile(disc):
         stop(f"No disc image found. Put your GTA IV (USA, Xbox 360) .iso in:\n  {FILES}")
     if not update or not os.path.isfile(update):
@@ -53,9 +76,10 @@ def main():
         print(f"Warning: {os.path.basename(update)} is {os.path.getsize(update):,} bytes; Title Update 8 is "
               f"{UPDATE_SIZE:,}.")
     with socket.socket() as s:
-        if s.connect_ex(("127.0.0.1", PORT)) == 0:
-            print(f"Already running: opening http://localhost:{PORT}/")
-            webbrowser.open(f"http://localhost:{PORT}/")
+        if s.connect_ex(("127.0.0.1", port)) == 0:
+            print(f"Already running: opening http://localhost:{port}/\n(If another program is using port {port}, "
+                  f"start GTA IV on a free one instead, for example: python3 play.py --port {port + 1})")
+            webbrowser.open(f"http://localhost:{port}/")
             return
     serve = os.path.join(ROOT, "web", "scripts", "serve.py")
     site = os.path.join(ROOT, "web", "build", "link")
@@ -68,16 +92,16 @@ def main():
     if lan:
         print("Wi-Fi mode: the server prints the addresses to open below.")
     else:
-        print(f"GTA IV is at http://localhost:{PORT}/ - open it in Chrome or Edge.")
+        print(f"GTA IV is at http://localhost:{port}/ - open it in Chrome or Edge.")
     print("The first start installs the game into the browser (a few minutes). Keep this window open while you "
           "play; close it to stop.\n")
-    server = subprocess.Popen([sys.executable, "-I", serve, site, disc, update, key, str(PORT)])
+    server = subprocess.Popen([sys.executable, "-I", serve, site, disc, update, key, str(port)])
 
     def open_page():
         for _ in range(50):
             with socket.socket() as s:
-                if s.connect_ex(("127.0.0.1", PORT)) == 0:
-                    webbrowser.open(f"http://localhost:{PORT}/")
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    webbrowser.open(f"http://localhost:{port}/")
                     return
             time.sleep(0.2)
 
