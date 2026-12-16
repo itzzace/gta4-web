@@ -160,7 +160,7 @@
     setInterval(() => {
       if (box.hidden || box.classList.contains('failed')) return void (stall.hidden = true);
       // (the game's first frame after Start: the loading screen's done)
-      if (waitingForGame >= 0 && Module._rex_web_present_count && Module._rex_web_present_count() > waitingForGame) hide();
+      if (waitingForGame >= 0 && runtimeReady && Module._rex_web_present_count && Module._rex_web_present_count() > waitingForGame) hide();
       const quiet = (performance.now() - lastNews) / 1000;
       stall.hidden = quiet < 30;
       stall.textContent = `No news for ${Math.round(quiet)} s. The first launch can take several minutes: keep this tab open.`;
@@ -202,7 +202,7 @@
         } else if (/PS5 hub: installed |PS5 hub: .* Menu: playing/.test(text) && waitingForGame < 0) hide();
         else if (/START GAME/.test(text)) {
           show('Starting GTA IV…', null);
-          waitingForGame = Module._rex_web_present_count ? Module._rex_web_present_count() : 0;
+          waitingForGame = runtimeReady && Module._rex_web_present_count ? Module._rex_web_present_count() : 0;
         } else lastNews = performance.now();
       },
     };
@@ -270,6 +270,7 @@
   window.addEventListener('error', e => line('window error: ' + e.message, true));
   window.addEventListener('unhandledrejection', e => line('unhandled rejection: ' + (e.reason && e.reason.stack || e.reason), true));
 
+  var runtimeReady = false;
   var Module = {
     // SDL installs these pointer helpers only when they are missing. Its
     // 64-bit version expects BigInt pointers, but Emscripten passes the audio
@@ -301,6 +302,7 @@
       line('HOME=' + ENV.HOME);
     }],
     onRuntimeInitialized: () => {
+      runtimeReady = true;
       line('runtime initialized; main() starting on a worker');
       startScreen().catch(e => line('web screen: ' + (e && e.stack || e), true));
     },
@@ -762,7 +764,7 @@
       const now = performance.now(), seconds = (now - lastAt) / 1000;
       const log = window.s3dFrameLog || [];
       const shown = log.length ? log[log.length - 1].serial : 0;
-      const game = typeof Module !== 'undefined' && Module._rex_web_present_count ? Module._rex_web_present_count() : 0;
+      const game = runtimeReady && typeof Module !== 'undefined' && Module._rex_web_present_count ? Module._rex_web_present_count() : 0;
       const stats = window.scene3dStats || {};
       box.textContent = `FPS ${Math.round((shown - lastShown) / seconds)}  game ${Math.round((game - lastGame) / seconds)}  ` +
                         `${stats.drawn || 0} draws`;
