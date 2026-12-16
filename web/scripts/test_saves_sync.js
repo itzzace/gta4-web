@@ -135,13 +135,40 @@ after(() => {
 
 function clearDisk() { fs.rmSync(path.join(files, 'saves'), { recursive: true, force: true }); }
 
+// The server's backups of browser copies (saves/.from-browser/<time>/<path>), oldest first.
+function backups() {
+  const top = path.join(files, 'saves', '.from-browser');
+  if (!fs.existsSync(top)) return [];
+  const out = [];
+  for (const when of fs.readdirSync(top).sort()) {
+    const walk = dir => { for (const name of fs.readdirSync(dir).sort()) {
+      const full = path.join(dir, name);
+      if (fs.statSync(full).isDirectory()) walk(full); else out.push(fs.readFileSync(full, 'utf8'));
+    } };
+    walk(path.join(top, when));
+  }
+  return out;
+}
+
 // --- what goes which way ---
 
-test('plan: the server wins, only this browser\'s go out, deleted elsewhere goes here too', () => {
-  const local = new Map([['A/1', {}], ['A/2', {}], ['A/3', {}]]);
+test('plan: the server\'s looked at, this browser\'s go out, deleted elsewhere goes here too', () => {
+  const f = { size: 1, hash: 1 }, g = { size: 1, hash: 2 };
+  const local = new Map([['A/1', f], ['A/2', f], ['A/3', f], ['A/5', g], ['A/.tmp', f]]);
   const remote = new Map([['A/1', 5], ['A/4', 5]]);
-  assert.deepEqual(S.planStart(local, remote, new Set(['A/1', 'A/3'])),
-                   { pull: ['A/1', 'A/4'], push: ['A/2'], removeLocal: ['A/3'] });
+  const synced = new Map([['A/1', f], ['A/3', f], ['A/5', f]]);
+  // (A/5 changed here since the last sync: it goes out again rather than being deleted)
+  assert.deepEqual(S.planStart(local, remote, synced),
+                   { pull: ['A/1', 'A/4'], push: ['A/2', 'A/5'], removeLocal: ['A/3'] });
+  // (an older state file: paths only)
+  assert.deepEqual(S.planStart(local, remote, new Map([['A/3', null]])).removeLocal, ['A/3']);
+});
+
+test('plan: an empty folder is a new one, so nothing is deleted here', () => {
+  const f = { size: 1, hash: 1 };
+  const local = new Map([['A/1', f], ['A/2', f]]);
+  assert.deepEqual(S.planStart(local, new Map(), new Map([['A/1', f], ['A/2', f]])),
+                   { pull: [], push: ['A/1', 'A/2'], removeLocal: [] });
 });
 
 test('diff: new, changed and gone', () => {
@@ -168,6 +195,9 @@ test('a save made at one address is there at the other', async () => {
   const one = new FakeDir(), two = new FakeDir();
   const stateOne = await S.start({ root: one, origin: A });
   await put(one, '545407F2/profile/E01/SGTA401', 'slot 1');
+  // (sent once it reads the same two looks in a row)
+  assert.deepEqual(await S.look(stateOne), { put: [], remove: [] });
+  assert.deepEqual(disk(), {});
   assert.deepEqual(await S.look(stateOne), { put: ['545407F2/profile/E01/SGTA401'], remove: [] });
   assert.deepEqual(disk(), { '545407F2/profile/E01/SGTA401': 'slot 1' });
   await S.start({ root: two, origin: B });
@@ -190,7 +220,7 @@ test('a different copy here is backed up on the server, then the folder\'s comes
   await put(second, 'P/SGTA401', 'mission 3');
   await S.start({ root: second, origin: B });
   assert.deepEqual(await saves(second), { 'P/SGTA401': 'mission 20' });
-  assert.equal(fs.readFileSync(path.join(files, 'saves', '.from-browser', 'P', 'SGTA401'), 'utf8'), 'mission 3');
+  assert.deepEqual(backups(), ['mission 3']);
   assert.deepEqual(disk(), { 'P/SGTA401': 'mission 20' });  // (the backup isn't listed: hidden)
 });
 
@@ -218,6 +248,7 @@ test('a save the engine has open is sent once it\'s closed', async () => {
   assert.deepEqual(await S.look(state), { put: [], remove: [] });
   assert.deepEqual(disk(), {});
   file.locked = false;
+  assert.deepEqual(await S.look(state), { put: [], remove: [] });
   assert.deepEqual(await S.look(state), { put: ['P/SGTA401'], remove: [] });
   assert.deepEqual(disk(), { 'P/SGTA401': 'writing' });
 });
@@ -230,4 +261,46 @@ test('nothing changes when the server doesn\'t keep saves', async () => {
   assert.equal(await S.start({ root, origin: nowhere, log: text => lines.push(text) }), null);
   assert.deepEqual(await saves(root), { 'P/SGTA401': 'mine' });
   assert.match(lines.join('\n'), /stay in this browser only/);
+});
+
+test('a save changed only here since the last sync goes out instead of being replaced', async () => {
+  clearDisk();
+  const root = new FakeDir();
+  await put(root, 'P/SGTA401', 'mission 3');
+  await S.start({ root, origin: A });
+  // (saved again, and the tab closed before a look sent it)
+  await put(root, 'P/SGTA401', 'mission 4');
+  await S.start({ root, origin: A });
+  assert.deepEqual(await saves(root), { 'P/SGTA401': 'mission 4' });
+  assert.deepEqual(disk(), { 'P/SGTA401': 'mission 4' });
+  assert.deepEqual(backups(), []);
+});
+
+test('a new, empty saves folder gets this browser\'s saves instead of deleting them', async () => {
+  clearDisk();
+  const root = new FakeDir();
+  await put(root, 'P/SGTA401', 'keep me');
+  await S.start({ root, origin: A });
+  clearDisk();  // (a release unzipped next to the old one)
+  await S.start({ root, origin: A });
+  assert.deepEqual(await saves(root), { 'P/SGTA401': 'keep me' });
+  assert.deepEqual(disk(), { 'P/SGTA401': 'keep me' });
+});
+
+test('changed on both sides: each browser copy is backed up, none replaced', async () => {
+  clearDisk();
+  const one = new FakeDir(), two = new FakeDir();
+  await put(one, 'P/SGTA401', 'base');
+  const stateOne = await S.start({ root: one, origin: A });
+  await S.start({ root: two, origin: B });
+  await put(one, 'P/SGTA401', 'one moved on');
+  await S.look(stateOne); await S.look(stateOne);
+  await put(two, 'P/SGTA401', 'two moved on');
+  await S.start({ root: two, origin: B });
+  assert.deepEqual(await saves(two), { 'P/SGTA401': 'one moved on' });
+  await put(two, 'P/SGTA401', 'two again');
+  await put(one, 'P/SGTA401', 'one again');
+  await S.look(stateOne); await new Promise(r => setTimeout(r, 5)); await S.look(stateOne);
+  await S.start({ root: two, origin: B });
+  assert.deepEqual(backups(), ['two moved on', 'two again']);
 });

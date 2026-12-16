@@ -105,7 +105,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return full if full.startswith(root + os.sep) and os.path.isfile(full) else None
         match = re.match(r"/host/file/(install|saves)/(.+)$", path)
         if match:
-            if match.group(1) == "saves" and LAN:
+            if match.group(1) == "saves" and (LAN or not self.local_host()):
                 return None
             root = HOST[match.group(1)]
             full = os.path.abspath(os.path.join(root, match.group(2)))
@@ -215,7 +215,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.text(f"{shutil.disk_usage(FILES).free}\n")
         match = re.match(r"/host/list/(install|saves)$", path)
         if match:
-            if match.group(1) == "saves" and LAN:
+            if match.group(1) == "saves" and (LAN or not self.local_host()):
                 return self.send_error(404)
             return self.text(listing(match.group(1)))
         try:
@@ -249,9 +249,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.common_headers("text/plain", 0)
         self.end_headers()
 
+    def local_host(self):
+        """Whether the request names this computer (Host header): a page from
+        elsewhere that rebinds its own name to 127.0.0.1 can't reach the saves."""
+        host = self.headers.get("Host", "").strip().lower()
+        if host.startswith("["):
+            host = host[1:host.find("]")] if "]" in host else host
+        else:
+            host = host.rsplit(":", 1)[0]
+        return host in ("localhost", "127.0.0.1", "::1")
+
     def save_path(self):
         """The file in the saves folder a PUT or DELETE names, or None (an error sent)."""
-        if LAN:
+        if LAN or not self.local_host():
             self.send_error(403)
             return None
         match = re.match(r"/host/file/saves/(.+)$", urllib.parse.unquote(self.path.split("?", 1)[0]))
@@ -273,7 +283,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         full = self.save_path()
         if not full:
             return
-        length = int(self.headers.get("Content-Length", "-1"))
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            length = -1
         if length < 0 or length > SAVE_LIMIT:
             self.send_error(400)
             return
@@ -282,7 +295,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        part = os.path.join(os.path.dirname(full), "." + os.path.basename(full) + ".part")
+        # (a name of its own: two servers on different ports share the folder)
+        part = os.path.join(os.path.dirname(full),
+                            f".{os.path.basename(full)}.{os.getpid()}.{threading.get_ident()}.part")
         with open(part, "wb") as f:
             f.write(data)
         os.replace(part, full)

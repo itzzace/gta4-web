@@ -9,18 +9,26 @@
 // when the server doesn't keep saves (Wi-Fi mode, an older serve.py).
 (() => {
   const kFolder = 'saves';
-  const kState = 'saves-on-disk.json';  // (what the server had at the last sync)
+  const kState = 'saves-on-disk.json';  // (path -> {size, hash} both sides had at the last sync)
   const kLookEvery = 5000;
 
   // --- what goes which way (no browser or server: tested on its own) ---
 
-  // The server's (path -> size) wins; only this browser's go out, unless the
-  // server had them at the last sync and doesn't now: deleted elsewhere.
+  const same = (a, b) => !!a && !!b && a.size === b.size && a.hash === b.hash;
+
+  // The server's saves are all looked at (start decides each one); this
+  // browser's own go out, unless the server had them at the last sync, doesn't
+  // now, and they haven't changed here since: deleted elsewhere. An empty
+  // folder is a new one (a release unzipped next to the old, the folder
+  // cleared), not "everything deleted": then nothing is deleted here.
+  // `synced`: path -> {size, hash}, or null when not known (an older state file).
   function planStart(local, remote, synced) {
     const plan = { pull: [...remote.keys()].sort(), push: [], removeLocal: [] };
     for (const path of [...local.keys()].sort()) {
-      if (remote.has(path)) continue;
-      (synced.has(path) ? plan.removeLocal : plan.push).push(path);
+      if (remote.has(path) || !safePath(path)) continue;
+      const base = synced.get(path);
+      const deletedElsewhere = remote.size > 0 && synced.has(path) && (base == null || same(base, local.get(path)));
+      (deletedElsewhere ? plan.removeLocal : plan.push).push(path);
     }
     return plan;
   }
@@ -43,7 +51,9 @@
            path.split('/').every(part => part !== '' && !part.startsWith('.'));
   }
 
-  const backupPath = path => '.from-browser/' + path;
+  // (one folder per backup, so a later one doesn't replace an earlier one)
+  const backupPath = (path, when = new Date()) =>
+    '.from-browser/' + when.toISOString().replace(/[:.]/g, '-') + '/' + path;
   const url = path => '/host/file/saves/' + path.split('/').map(encodeURIComponent).join('/');
 
   // (FNV-1a: enough to notice a save changed, with its size)
@@ -116,14 +126,17 @@
 
   async function loadSynced(root) {
     try {
-      return new Set(JSON.parse(new TextDecoder().decode(await read(root, kState))));
+      const saved = JSON.parse(new TextDecoder().decode(await read(root, kState)));
+      // (an older state file: only the paths)
+      if (Array.isArray(saved)) return new Map(saved.map(path => [path, null]));
+      return new Map(Object.entries(saved));
     } catch (e) {
-      return new Set();
+      return new Map();
     }
   }
 
   const saveSynced = (root, synced) =>
-    write(root, kState, new TextEncoder().encode(JSON.stringify([...synced].sort())));
+    write(root, kState, new TextEncoder().encode(JSON.stringify(Object.fromEntries([...synced].sort()))));
 
   // --- the server ---
 
@@ -172,20 +185,34 @@
     const synced = await loadSynced(root);
     const plan = planStart(local, remote, synced);
     let pulled = 0, pushed = 0, removed = 0;
+    let backedUp = 0;
     for (const path of plan.pull) {
       try {
         const bytes = await host.get(path);
         const file = { size: bytes.length, hash: hash(bytes) };
-        const mine = local.get(path);
-        if (!mine || mine.size !== file.size || mine.hash !== file.hash) {
-          // (a different copy here: kept on the server before it's replaced)
-          if (mine || busy.has(path)) await host.put(backupPath(path), await read(saves, path));
+        const mine = local.get(path), base = synced.get(path);
+        if (same(mine, file)) {
+          // (the same both sides)
+        } else if (mine && same(file, base)) {
+          // Changed only here since the last sync (saved just before the tab
+          // closed, or while the folder wasn't kept): this copy goes out.
+          await host.put(path, await read(saves, path));
+          pushed++;
+          synced.set(path, mine);
+          continue;
+        } else {
+          // Changed only on disk, or new here: the folder's comes in. When it
+          // changed on both sides, this copy is kept on the server first.
+          if ((mine && !same(mine, base)) || busy.has(path)) {
+            await host.put(backupPath(path), await read(saves, path));
+            backedUp++;
+          }
           await write(saves, path, bytes);
           pulled++;
         }
         local.set(path, file);
         busy.delete(path);
-        synced.add(path);
+        synced.set(path, file);
       } catch (e) {
         log(`couldn't bring save ${path} in from disk: ${e.message || e}`);
       }
@@ -193,7 +220,7 @@
     for (const path of plan.push) {
       try {
         await host.put(path, await read(saves, path));
-        synced.add(path);
+        synced.set(path, local.get(path));
         pushed++;
       } catch (e) {
         local.delete(path);  // (so watch sends it)
@@ -207,23 +234,36 @@
         removed++;
       } catch (e) {}
     }
+    if (backedUp) log(`${backedUp} save(s) changed both here and on disk: this browser's copy is in saves/.from-browser`);
     try { await saveSynced(root, synced); } catch (e) {}
     log(`saves kept on disk too (${pulled} in, ${pushed} out, ${removed} deleted elsewhere)`);
-    return { root, saves, host, local, synced, log };
+    return { root, saves, host, local, synced, pending: new Map(), log };
   }
 
-  // One look: what changed since the last goes to the server. (A save the
-  // engine has open, or one that couldn't be sent, is tried again next time.)
+  // One look: what changed since the last goes to the server, once it reads
+  // the same two looks in a row (not while the engine is still writing it).
+  // (A save the engine has open, or one that couldn't be sent, is tried again
+  // next time.) Resolves with what was sent and removed.
   async function look(state) {
     const { files: now, busy } = await scan(state.saves);
     for (const path of busy) if (state.local.has(path)) now.set(path, state.local.get(path));
+    for (const path of [...now.keys()]) if (!safePath(path)) now.delete(path);
     const changes = diff(state.local, now);
+    const pending = state.pending || (state.pending = new Map());
+    for (const path of [...pending.keys()]) if (!changes.put.includes(path)) pending.delete(path);
+    const settled = [];
+    for (const path of changes.put) {
+      if (same(pending.get(path), now.get(path))) settled.push(path);
+      else pending.set(path, now.get(path));
+    }
+    changes.put = settled;
     if (!changes.put.length && !changes.remove.length) return changes;
     for (const path of changes.put) {
       try {
         await state.host.put(path, await read(state.saves, path));
         state.local.set(path, now.get(path));
-        state.synced.add(path);
+        state.synced.set(path, now.get(path));
+        pending.delete(path);
       } catch (e) {
         state.log(`couldn't keep save ${path} on disk; trying again`);
       }

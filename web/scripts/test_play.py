@@ -39,7 +39,7 @@ class TakePortTest(unittest.TestCase):
     def test_bad_ports_stop(self):
         # (65535 is out: Wi-Fi mode also needs port + 1)
         for args, env in [(['--port', 'abc'], None), (['--port'], None), (['--port='], None),
-                          (['--port', '0'], None), (['--port', '-1'], None), (['--port', '65535'], None),
+                          (['--port', '0'], None), (['--port', '-1'], None), (['--port', '65535'], None), (['--port', '\u00b2'], None),
                           ([], 'abc')]:
             with self.subTest(args=args, env=env), patch('sys.stdout', io.StringIO()):
                 with self.assertRaises(SystemExit):

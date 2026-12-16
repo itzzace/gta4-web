@@ -52,7 +52,7 @@ def take_port(args):
             del args[i]
             break
     # (Wi-Fi mode also serves the certificate page on port + 1)
-    if not value.isdigit() or not 0 < int(value) < 65535:
+    if not (value.isascii() and value.isdigit()) or not 0 < int(value) < 65535:
         stop(f"The port has to be a number from 1 to 65534, not {value!r}.")
     return int(value)
 

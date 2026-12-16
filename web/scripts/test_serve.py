@@ -88,6 +88,25 @@ class SavesTest(unittest.TestCase):
         self.assertFalse((self.files / 'outside').exists())
         self.assertFalse((self.files.parent / 'outside').exists())
 
+    def test_other_hosts_and_bad_lengths_are_refused(self):
+        # (a page elsewhere whose name was rebound to 127.0.0.1, and a broken header)
+        for method, data in (('PUT', b'x'), ('DELETE', None), ('GET', None)):
+            req = urllib.request.Request(f'http://127.0.0.1:{self.port}/host/file/saves/evil', data=data,
+                                         method=method, headers={'Host': f'attacker.example:{self.port}'})
+            with self.subTest(method=method), self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(req)
+            caught.exception.close()
+            self.assertIn(caught.exception.code, (403, 404))
+        req = urllib.request.Request(f'http://127.0.0.1:{self.port}/host/list/saves',
+                                     headers={'Host': 'attacker.example'})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req)
+        caught.exception.close()
+        self.assertFalse((self.files / 'saves' / 'evil').exists())
+        with socket.create_connection(('127.0.0.1', self.port)) as s:
+            s.sendall(b'PUT /host/file/saves/x HTTP/1.1\r\nHost: localhost\r\nContent-Length: abc\r\n\r\n')
+            self.assertIn(b' 400 ', s.recv(200))
+
     def test_info_names_the_saves_folder(self):
         status, body = self.request('GET', '/host/info')
         self.assertEqual(status, 200)
