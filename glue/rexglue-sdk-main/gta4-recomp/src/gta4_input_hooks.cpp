@@ -1291,6 +1291,22 @@ constexpr ButtonBinding kButtonBindings[] = {
     {VirtualKey::kTab, Action::kZoomRadar},
 };
 
+// The horn key also clicks the left stick in a vehicle, as the controller's
+// horn does: the game reads that button itself for the siren (a tap switches
+// a police car's siren on and off) and slow motion in the cinematic camera,
+// not the horn action (54). Holding it still sounds the horn.
+constexpr uint32_t kRetailControllerLeftStickFlag = 0x200;  // (sub_828CC9D0: XInput 0x40)
+void PressHornStickClick(uint8_t* base, const InputEpoch& epoch) {
+  if (!epoch.valid || epoch.frontend_active || epoch.phone_visible || epoch.map_active ||
+      epoch.state.user_index >= kRetailControllerRecordCount || !IsDown(epoch.state, VirtualKey::kG) ||
+      !ReadVehicleInputContext(base).vehicle) {
+    return;
+  }
+  const uint32_t at = kRetailControllerRecordsAddress + epoch.state.user_index * kRetailControllerRecordStride +
+                      kRetailControllerFlagsOffset;
+  StoreU32(base, at, LoadU32(base, at) | kRetailControllerLeftStickFlag);
+}
+
 bool ShouldInjectInterfaceBinding(const ButtonBinding& binding,
                                   const InputEpoch& epoch) {
   return ShouldInjectKeyboardInterfaceAction(
@@ -2174,6 +2190,7 @@ extern "C" void sub_828CCD60(PPCContext& ctx, uint8_t* base) {
   const gta4::input::InputEpoch epoch =
       gta4::input::CaptureEpoch(ctx, base, caller, helicopter_controls);
   GTA4_SonyEndPoll(ctx, base);
+  gta4::input::PressHornStickClick(base, epoch);
   gta4::input::ProcessPauseTabShoulders(ctx, base, epoch);
   gta4::GTA4MotionBridge::Get().SetReloadContextActive(
       !epoch.frontend_active && !epoch.phone_visible && !GTA4_TouchTitleInputOwned() &&
