@@ -1307,6 +1307,45 @@ void PressHornStickClick(uint8_t* base, const InputEpoch& epoch) {
   StoreU32(base, at, LoadU32(base, at) | kRetailControllerLeftStickFlag);
 }
 
+// Player control taken away by a script: IS_PLAYER_CONTROL_ON (sub_825B56B0)
+// reads the player info's disable flags at +1200 (zero: the player has control).
+constexpr uint32_t kPlayerInfoControlDisabledOffset = 1200;
+bool PlayerControlTaken(uint8_t* base) {
+  const uint32_t player_index = LoadU32(base, kCurrentPlayerIndexAddress);
+  if (player_index >= kMaximumLocalPlayers) return false;
+  const uint32_t player_info = LoadU32(base, kPlayerInfoTableAddress + player_index * kGuestPointerSize);
+  return player_info && LoadU32(base, player_info + kPlayerInfoControlDisabledOffset) != 0;
+}
+
+// Some script screens read only the controller's left stick: a taxi's
+// destination list and the internet's cursor (#15). W/A/S/D and the arrow keys
+// push it while the player rides as a passenger, or is on foot with player
+// control taken away (at a computer), where they move nothing else. A real
+// stick that's already pushed is left alone. Record bytes +12/+13: left stick
+// X/Y, centred 0x80 (0x7F for Y, stored inverted), 0x00 left/up, 0xFF
+// right/down (sub_828CC9D0).
+void PushScriptScreenStick(uint8_t* base, const InputEpoch& epoch) {
+  if (!epoch.valid || epoch.frontend_active || epoch.phone_visible || epoch.map_active ||
+      epoch.state.user_index >= kRetailControllerRecordCount) {
+    return;
+  }
+  const VehicleInputContext vehicle = ReadVehicleInputContext(base);
+  if (vehicle.vehicle ? vehicle.is_driver : !PlayerControlTaken(base)) return;
+  const auto down = [&](VirtualKey a, VirtualKey b) {
+    return IsDown(epoch.state, a) || IsDown(epoch.state, b);
+  };
+  const int x = (down(VirtualKey::kD, VirtualKey::kRight) ? 1 : 0) - (down(VirtualKey::kA, VirtualKey::kLeft) ? 1 : 0);
+  const int y = (down(VirtualKey::kS, VirtualKey::kDown) ? 1 : 0) - (down(VirtualKey::kW, VirtualKey::kUp) ? 1 : 0);
+  if (!x && !y) return;
+  const uint32_t record = kRetailControllerRecordsAddress + epoch.state.user_index * kRetailControllerRecordStride;
+  uint8_t* stick = base + record + 12;
+  // (a controller's stick in use; centred reads 0x80 or 0x7F: Y is stored inverted)
+  const auto centred = [](uint8_t v) { return v == 0x80 || v == 0x7F; };
+  if (!centred(stick[0]) || !centred(stick[1])) return;
+  if (x) stick[0] = x > 0 ? 0xFF : 0x00;
+  if (y) stick[1] = y > 0 ? 0xFF : 0x00;
+}
+
 bool ShouldInjectInterfaceBinding(const ButtonBinding& binding,
                                   const InputEpoch& epoch) {
   return ShouldInjectKeyboardInterfaceAction(
@@ -2191,6 +2230,7 @@ extern "C" void sub_828CCD60(PPCContext& ctx, uint8_t* base) {
       gta4::input::CaptureEpoch(ctx, base, caller, helicopter_controls);
   GTA4_SonyEndPoll(ctx, base);
   gta4::input::PressHornStickClick(base, epoch);
+  gta4::input::PushScriptScreenStick(base, epoch);
   gta4::input::ProcessPauseTabShoulders(ctx, base, epoch);
   gta4::GTA4MotionBridge::Get().SetReloadContextActive(
       !epoch.frontend_active && !epoch.phone_visible && !GTA4_TouchTitleInputOwned() &&
